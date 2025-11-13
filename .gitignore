@@ -1,0 +1,56 @@
+# --- Python bytecode / caches ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.dll
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Jupyter notebooks ---
+*.ipynb
+.ipynb_checkpoints/
+
+# --- Project data ---
+# Ignore big raw image data, keep metadata CSVs
+data/**/*.png
+data/**/*.jpg
+data/**/*.jpeg
+data/**/*.tif
+data/**/*.tiff
+data/**/*.bmp
+data/**/*.npy
+
+# Keep CSV metadata files
+!data/train.csv
+!data/test.csv
+!data/example_solution.csv
+
+# Optional: keep an empty marker file if you use it
+!data/.gitkeep
+
+# --- Logs / checkpoints / lightning / tensorboard ---
+tb_logs/
+lightning_logs/
+checkpoints/
+*.log
+
+# --- Editor / IDE files ---
+.vscode/
+.idea/
+*.code-workspace
+
+# --- OS-specific junk ---
+.DS_Store
+Thumbs.db
+
+# --- Misc build / test artifacts ---
+dist/
+build/
+*.egg-info/
+.pytest_cache/

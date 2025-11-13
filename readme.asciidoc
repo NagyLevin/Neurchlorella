@@ -1,0 +1,332 @@
+= Neurhalo Cell Classifier – Short Project Documentation
+Levin
+:toc: left
+
+== Overview
+
+This project trains a convolutional neural network to classify microscopic images into five classes:
+
+* `class_chlorella`
+* `class_debris`
+* `class_haematococcus`
+* `class_small_haematococcus`
+* `class_small_particle`
+
+The raw data is organised as:
+
+[source,text]
+----
+data/
+  train/
+    class_chlorella/*.png (triplets: *_amp.png, *_mask.png, *_phase.png)
+    class_debris/*.png
+    ...
+  test/
+    1.png, 2.png, ...
+----
+
+Training and evaluation are implemented with **PyTorch**, **torchvision** and **PyTorch Lightning**, and monitored using **TensorBoard**.
+
+== Data preparation scripts
+
+=== make_csv_from_data.py (a.k.a. make_train_csv.py)
+
+Purpose::
+
+* Scans `data/train/class_*` folders.
+* For each `*_amp.png` file, finds the matching `*_mask.png` and `*_phase.png`.
+* Builds `data/train.csv` with columns:
++
+[source,text]
+----
+ID, class_name, TARGET, amp_path, mask_path, phase_path
+----
+
+Usage::
+
+* Run once after placing all training images:
++
+[source,shell]
+----
+python make_train_csv.py
+----
+* Re-run only if you change the folder contents (add/remove images).
+
+Reasoning::
+
+* Centralises all metadata (paths + labels) in a single CSV, which is easier to use in PyTorch than scanning folders every time.
+* Encodes the numeric label `TARGET` based on folder name, which keeps class mapping reproducible.
+
+=== check_data.py
+
+Purpose::
+
+* Debug helper for `train.csv`.
+
+Functionality::
+
+* Loads `data/train.csv`.
+* Prints:
++
+- shape of the dataframe
+- head (first few rows)
+- label distribution (`TARGET` value counts)
+
+Usage::
+
+[source,shell]
+----
+python src/check_data.py
+----
+
+Reasoning::
+
+* Quick sanity-check that the CSV matches the expected format and that classes are not accidentally empty or extremely imbalanced.
+
+=== make_test_csv.py
+
+Purpose::
+
+* Creates a `data/test.csv` for unlabeled test images stored as `data/test/1.png`, `2.png`, …
+
+Functionality::
+
+* Writes:
++
+[source,text]
+----
+ID, amp_path
+1, 1.png
+2, 2.png
+...
+----
+
+Usage::
+
+[source,shell]
+----
+python make_test_csv.py
+----
+
+Reasoning::
+
+* Provides a consistent interface for test data so the same `Dataset`/transforms can be reused for prediction.
+
+== Core code modules
+
+=== datamodule.py
+
+Role::
+
+* Implements:
++
+- `ImageClassificationDataset`: loads images and labels from the CSV.
+- `ImageDataModule`: Lightning DataModule wrapping train/val splits and DataLoaders.
+
+Key behaviour::
+
+* Loads `amp_path` images as RGB (`convert("RGB")`).
+* Applies transforms:
++
+Train:
+[source,python]
+----
+T.Resize((128, 128)),
+T.RandomHorizontalFlip(),
+T.RandomVerticalFlip(),
+T.RandomRotation(10),
+T.ToTensor(),
+T.Normalize(mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225]),
+----
+Validation:
+[source,python]
+----
+T.Resize((128, 128)),
+T.ToTensor(),
+T.Normalize(mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225]),
+----
+* Splits dataset into train/val with `val_split = 0.2`.
+* Uses `batch_size = 32`, `num_workers = 4`.
+
+Reasoning::
+
+* ImageNet-style normalization is required because we use a pretrained ResNet backbone.
+* Simple geometric augmentations (flips, rotations) improve generalisation on a small dataset without destroying semantic content.
+* The DataModule keeps all data-related logic in one place, as recommended by PyTorch Lightning.
+
+=== model.py
+
+Role::
+
+* Defines `LitResNetClassifier`, a `lightning.LightningModule` wrapping the network, loss, metrics and optimizer.
+
+Architecture::
+
+* Base model: `torchvision.models.resnet18(weights=ResNet18_Weights.DEFAULT)`
+* Final fully connected layer replaced with `nn.Linear(in_features, num_classes=5)`.
+
+Training details::
+
+* Loss: `CrossEntropyLoss` (multi-class classification).
+* Optimizer: `Adam` with `lr = 1e-3`.
+* Metrics:
++
+- `train_acc`: `MulticlassAccuracy(num_classes=5)`
+- `val_acc`: same as above.
+
+Logging::
+
+* Logs `train_loss`, `train_acc`, `val_loss`, `val_acc` per epoch to Lightning, which forwards them to TensorBoard.
+
+(optional) Scheduler::
+
+* Can optionally use `ReduceLROnPlateau` to reduce LR when `val_loss` plateaus, monitored by Lightning.
+
+Reasoning::
+
+* ResNet18 with ImageNet pretraining gives strong feature extraction even for relatively small datasets.
+* Adam is robust and generally a good default for fine-tuning.
+* LightningModule centralises model, optimisation and metrics in a clean, reproducible way.
+
+== Training & evaluation
+
+=== train.py
+
+Role::
+
+* Main script to run training and validation.
+
+Key components::
+
+* Instantiates `ImageDataModule` with:
++
+- `data_dir="data"`
+- `train_csv="train.csv"`
+- `batch_size=32`
+- `val_split=0.2`
+* Instantiates `LitResNetClassifier`.
+* Sets up:
++
+- `TensorBoardLogger(save_dir="tb_logs")`
+- `ModelCheckpoint(dirpath="checkpoints", filename="best", monitor="val_loss", mode="min")`
+- `EarlyStopping(monitor="val_loss", patience=8, mode="min")`
+- (optionally) `LearningRateMonitor` for visualising LR.
+
+* Trainer:
++
+[source,python]
+----
+trainer = L.Trainer(
+    max_epochs=50,
+    accelerator="auto",
+    devices="auto",
+    callbacks=[checkpoint_cb, early_stop_cb, ...],
+    logger=logger,
+    log_every_n_steps=10,
+)
+----
+* Calls `trainer.fit(model, datamodule=dm)`.
+* After training, reloads the best checkpoint and runs `trainer.validate(...)` on the validation set.
+
+Usage::
+
+[source,shell]
+----
+python src/train.py
+----
+
+Reasoning::
+
+* `accelerator="auto", devices="auto"` automatically uses GPU (RTX 3070) if available, else falls back to CPU.
+* `ModelCheckpoint` ensures the best model (lowest `val_loss`) is stored as `checkpoints/best.ckpt`.
+* `EarlyStopping` avoids unnecessary overfitting and saves time on small datasets.
+* TensorBoard logging (`tb_logs/`) provides immediate visual feedback on training and validation curves.
+
+=== Monitoring with TensorBoard
+
+Start TensorBoard from project root:
+
+[source,shell]
+----
+tensorboard --logdir tb_logs --port 6006
+----
+
+Open `http://localhost:6006` in a browser to see:
+
+* `train_loss` and `val_loss` vs. epoch
+* `train_acc` and `val_acc` vs. epoch
+* (optional) LR curve
+
+Reasoning::
+
+* Visualising curves helps detect overfitting, underfitting and training instabilities quickly.
+
+== Prediction on unlabeled test images
+
+=== predict.py
+
+Role::
+
+* Uses the best trained model to classify images in `data/test/` and write predictions to `solution.csv`.
+
+Assumptions::
+
+* `data/test/` contains images named `1.png`, `2.png`, …
+* `data/test.csv` exists with:
++
+[source,text]
+----
+ID,amp_path
+1,1.png
+2,2.png
+...
+----
+
+Workflow::
+
+1. Load `data/test.csv`.
+2. Apply the same validation transform as in training.
+3. Load `LitResNetClassifier` from `checkpoints/best.ckpt`.
+4. Run inference on all test images (in batches).
+5. Write predictions to:
++
+[source,text]
+----
+solution.csv:
+
+ID,TARGET
+1,3
+2,0
+3,4
+...
+----
+
+Usage::
+
+[source,shell]
+----
+python src/predict.py
+----
+
+Reasoning::
+
+* Using the same transforms and model checkpoint ensures consistent behaviour between validation and test inference.
+* The `solution.csv` format matches typical competition / assignment requirements.
+
+== Summary
+
+* Data is organised in class-based folders under `data/train`, converted into a labelled CSV for reproducible experiments.
+* A pretrained ResNet18 is fine-tuned using PyTorch Lightning, with strong defaults:
++
+- Adam, lr=1e-3
+- batch_size=32, input size 128×128 RGB
+- 80/20 train/validation split
+- geometric augmentations on training data
+- automatic checkpointing and early stopping based on `val_loss`
+* TensorBoard is used to monitor metrics over time.
+* A dedicated prediction script generates `solution.csv` for a separate unlabeled test set.
+
+This setup provides a clean, modular training pipeline that is easy to extend (e.g. adding class weights, extra augmentation, or more advanced schedulers) while remaining simple enough to understand and present.
+::contentReference[oaicite:0]{index=0}
